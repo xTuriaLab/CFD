@@ -1,6 +1,8 @@
 import numpy as np
 from math import factorial
 
+from torch import cond
+
 class CompactFD:
     
     def __init__(self, x=None, n=None, a=None, b=None, mesh="uniform",u1d=3,du1d=3,u2d=5,du2d=5):
@@ -263,6 +265,13 @@ class CompactFD:
             # build local system
             C, d = self.build_matrix(fMat, nfMat, derivative)
 
+            # row scaling to improve conditioning
+            row_scale = np.max(np.abs(C), axis=1, keepdims=True)
+            row_scale[row_scale == 0] = 1.0  # avoid division by zero
+            C_scaled = C / row_scale
+            d_scaled = d / row_scale.ravel()
+
+
             # solve system
             coef = np.linalg.solve(C, d)
 
@@ -427,7 +436,8 @@ class CompactFD:
         """
         Build compact operator for second derivative.
         """
-
+        self.Axx = None
+        self.Bxx = None
         derivative = 2
 
         fStencil, nfStencil = self.get_stencil(self.u2d,self.du2d)
@@ -480,13 +490,137 @@ class CompactFD:
         u[0] = CC1
         u[-1] = CC2
 
-        # modified RHS
-        g = -(self.Axx @ f + self.Bxx @ u)
+        # RHS: mover contribucion de bordes al lado derecho
+        rhs = -self.Axx @ f
+        rhs -= self.Bxx[:, 0]  * CC1
+        rhs -= self.Bxx[:, -1] * CC2
 
-        # solve interior system
-        u[1:-1] = np.linalg.solve(
-            self.Bxx[1:-1, 1:-1],
-            g[1:-1]
-        )
+        # resolver solo interiores
+        u = np.zeros(nx)
+        u[0]  = CC1
+        u[-1] = CC2
+        u[1:-1] = np.linalg.solve(self.Bxx[1:-1, 1:-1], rhs[1:-1])
+
+
+
+        ### modified RHS
+        ##g = -(self.Axx @ f + self.Bxx @ u)
+
+        ### solve interior system
+        ##u[1:-1] = np.linalg.solve(
+        ##    self.Bxx[1:-1, 1:-1],
+        ##    g[1:-1]
+        ##)
+        ##Aint = self.Bxx[1:-1, 1:-1]
+        ##cond = np.linalg.cond(Aint)
+        ##print("condition number:", cond)
 
         return u
+    def solve_helmholtz(self, f, lam, CC1, CC2):
+        """
+        Solve u - lam*u'' = f with Dirichlet boundary conditions.
+
+        From Axx*u'' = Bxx*u and u'' = (u-f)/lam:
+        (Axx - lam*Bxx) * u = Axx * f
+
+        Parameters
+        ----------
+        f    : ndarray   right-hand side
+        lam  : float     lambda parameter
+        CC1  : float     u(a)
+        CC2  : float     u(b)
+
+        Returns
+        -------
+        u : ndarray
+            Numerical solution
+        """
+        nx = self.n
+
+        # system matrix
+        Amat = self.Axx - lam * self.Bxx
+
+        # RHS
+        rhs = self.Axx @ f
+        rhs -= Amat[:, 0]  * CC1
+        rhs -= Amat[:, -1] * CC2
+
+        # solution with boundary conditions
+        u = np.zeros(nx)
+        u[0]  = CC1
+        u[-1] = CC2
+        u[1:-1] = np.linalg.solve(Amat[1:-1, 1:-1], rhs[1:-1])
+
+        return u
+    def solve_helmholtz_2d(self, other, F, lam, BC):
+        nx = self.n
+        ny = other.n
+
+        left   = BC['left']
+        right  = BC['right']
+        bottom = BC['bottom']
+        top    = BC['top']
+
+        Axx = self.Axx
+        Bxx = self.Bxx
+        Ayy = other.Axx
+        Byy = other.Bxx
+
+        # RHS
+        RHS = Axx @ F @ Ayy.T
+
+        # subtract boundary contributions
+        # x direction
+        Mx = Axx - lam*Bxx
+        for j in range(ny):
+            RHS[:, j] -= Mx[:, 0]  * left[j]
+            RHS[:, j] -= Mx[:, -1] * right[j]
+
+        # y direction  
+        My = Ayy - lam*Byy
+        for i in range(nx):
+            RHS[i, :] -= My[:, 0]  * bottom[i]
+            RHS[i, :] -= My[:, -1] * top[i]
+
+        RHS_int = RHS[1:-1, 1:-1]
+
+        # system: Axx_int U Ayy_int^T - lam*(Bxx_int U Ayy_int^T + Axx_int U Byy_int^T) = RHS_int
+        # solve via diagonalisation of the two pencils
+        from scipy.linalg import eig
+
+        Axx_int = Axx[1:-1, 1:-1]
+        Bxx_int = Bxx[1:-1, 1:-1]
+        Ayy_int = Ayy[1:-1, 1:-1]
+        Byy_int = Byy[1:-1, 1:-1]
+
+        # generalised eigenvalue: Bxx Vx = Axx Vx Lx
+        Lx, Vx = eig(Bxx_int, Axx_int)
+        Ly, Vy = eig(Byy_int, Ayy_int)
+
+        Lx = Lx.real
+        Ly = Ly.real
+
+        Vx_inv = np.linalg.inv(Vx)
+        Vy_inv = np.linalg.inv(Vy)
+
+        # transform RHS: Fhat = Vx^{-1} Axx^{-1} RHS Ayy^{-T} Vy
+        RHS_scaled = np.linalg.solve(Axx_int, RHS_int)
+        RHS_scaled = np.linalg.solve(Ayy_int, RHS_scaled.T).T
+        Fhat = Vx_inv @ RHS_scaled @ Vy_inv.T
+
+        # modal system: (1 - lam*Lx[i] - lam*Ly[j]) * Uhat[i,j] = Fhat[i,j]
+        Denom = 1.0 - lam*(Lx[:, None] + Ly[None, :])
+        Uhat  = Fhat / Denom
+
+        # transform back
+        U_int = (Vx @ Uhat @ Vy.T).real
+
+        # assemble
+        U = np.zeros((nx, ny))
+        U[0,  :] = left
+        U[-1, :] = right
+        U[:,  0] = bottom
+        U[:, -1] = top
+        U[1:-1, 1:-1] = U_int
+
+        return U
