@@ -1,3 +1,5 @@
+# -*- coding: utf-8 -*-
+
 import sympy as sp
 import matplotlib.pyplot as plt
 import numpy as np
@@ -104,27 +106,27 @@ def plot_solution(x, usol, u, title=""):
     rel_error = abs_error / np.maximum(np.abs(usol), 1e-14)
 
     fig, axs = plt.subplots(2, 2, figsize=(12, 8))
-    if title:
-        fig.suptitle(title, fontsize=13, fontweight='bold')
+    #if title:
+        #fig.suptitle(title, fontsize=13, fontweight='bold')
     labels = ['(a)', '(b)', '(c)', '(d)']
 
     axs[0,0].plot(x, usol, label="exact")
     axs[0,0].plot(x, u, '--', label="numerical")
-    axs[0,0].set_title("Solution comparison")
+    #axs[0,0].set_title("Solution comparison")
     axs[0,0].set_xlabel("x"); axs[0,0].set_ylabel("u(x)")
     axs[0,0].legend(); axs[0,0].grid()
     axs[0,0].text(0.02, 0.95, labels[0], transform=axs[0,0].transAxes,
                   fontsize=12, fontweight='bold', va='top')
 
     axs[0,1].plot(x, error)
-    axs[0,1].set_title("Pointwise error")
+    #axs[0,1].set_title("Pointwise error")
     axs[0,1].set_xlabel("x"); axs[0,1].set_ylabel("error")
     axs[0,1].grid()
     axs[0,1].text(0.02, 0.95, labels[1], transform=axs[0,1].transAxes,
                   fontsize=12, fontweight='bold', va='top')
 
     axs[1,0].semilogy(x, abs_error)
-    axs[1,0].set_title("Absolute error")
+    #axs[1,0].set_title("Absolute error")
     axs[1,0].set_xlabel("x"); axs[1,0].set_ylabel("|error|")
     axs[1,0].grid()
     axs[1,0].text(0.02, 0.95, labels[2], transform=axs[1,0].transAxes,
@@ -293,21 +295,18 @@ def test_helmholtz(n=80, a=-1, b=1, mesh="tanh",
 def test_helmholtz_neumann(n=80, a=-1, b=1, mesh="tanh",
                             u1d=3, du1d=3, u2d=5, du2d=5,
                             lam=0.1, usol_expr="sin(3*x)"):
-    """
-    Single-point test for Helmholtz with Neumann BCs.
-    """
     xsym  = sp.Symbol('x')
     expr  = sp.sympify(usol_expr) if isinstance(usol_expr, str) else usol_expr
     dexpr = sp.diff(expr, xsym)
 
     fd = CompactFD(n=n, a=a, b=b, mesh=mesh,
                    u1d=u1d, du1d=du1d, u2d=u2d, du2d=du2d)
-    fd.build_second_derivative()
+    fd.build_second_derivative()  # ← asegura que Axx y Bxx están construidas
+    fd.build_first_derivative()   # ← asegura que Ax y Bx están construidas
 
-    x     = fd.x
+    x       = fd.x
     usol, f = test_function_elip(x, lam=lam, usol_expr=expr)
 
-    # exact Neumann values
     dusol_f = sp.lambdify(xsym, dexpr, 'numpy')
     alpha   = float(dusol_f(x[0]))
     beta    = float(dusol_f(x[-1]))
@@ -315,7 +314,7 @@ def test_helmholtz_neumann(n=80, a=-1, b=1, mesh="tanh",
     u  = fd.solve_helmholtz_neumann(f, lam, alpha, beta)
     L2 = np.sqrt(np.mean((u - usol)**2))
 
-    title = f"Helmholtz Neumann  n={n}  λ={lam}  mesh={mesh}  L2={L2:.2e}"
+    title = f"Helmholtz Neumann  n={n}  λ={lam}  u1d={u1d}  mesh={mesh}  L2={L2:.2e}"
     plot_solution(x, usol, u, title=title)
 
     return L2
@@ -488,3 +487,37 @@ def helmholtz_2d_solver(fdx, fdy, X, Y, lam=0.1,
 
     U = fdx.solve_helmholtz_2d(fdy, F, lam, BC)
     return Usol, F, U
+
+
+def test_helmholtz_mixed(n=80, a=-1, b=1, mesh="tanh",
+                          u1d=3, du1d=3, u2d=5, du2d=5,
+                          lam=0.1, usol_expr="sin(3*x)"):
+    """
+    Single-point test for Helmholtz with mixed BCs.
+    u(a) = CC1  (Dirichlet)
+    u'(b) = beta (Neumann)
+    """
+    xsym  = sp.Symbol('x')
+    expr  = sp.sympify(usol_expr) if isinstance(usol_expr, str) else usol_expr
+    dexpr = sp.diff(expr, xsym)
+
+    fd = CompactFD(n=n, a=a, b=b, mesh=mesh,
+                   u1d=u1d, du1d=du1d, u2d=u2d, du2d=du2d)
+    fd.build_second_derivative()
+    fd.build_first_derivative()
+
+    x       = fd.x
+    usol, f = test_function_elip(x, lam=lam, usol_expr=expr)
+
+    # exact boundary values
+    CC1     = float(sp.lambdify(xsym, expr,   'numpy')(x[0]))
+    dusol_f = sp.lambdify(xsym, dexpr, 'numpy')
+    beta    = float(dusol_f(x[-1]))
+
+    u  = fd.solve_helmholtz_mixed(f, lam, CC1, beta)
+    L2 = np.sqrt(np.mean((u - usol)**2))
+
+    title = f"Helmholtz Mixed  n={n}  lam={lam}  mesh={mesh}  L2={L2:.2e}"
+    plot_solution(x, usol, u, title=title)
+
+    return L2

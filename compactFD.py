@@ -1,6 +1,7 @@
+# -*- coding: utf-8 -*-
+
 import numpy as np
 from math import factorial
-
 from torch import cond
 
 class CompactFD:
@@ -624,3 +625,130 @@ class CompactFD:
         U[1:-1, 1:-1] = U_int
 
         return U
+    
+    def solve_helmholtz_neumann(self, f, lam, alpha, beta):
+        """
+        Solve u - lam*u'' = f with Neumann boundary conditions.
+        u'(a) = alpha,  u'(b) = beta
+
+        Solution as superposition:
+            u = up + alp*uh1 + bet*uh2
+
+        where:
+            up  : particular,  up  - lam*up''  = f, up(a)=0,  up(b)=0
+            uh1 : homogeneous, uh1 - lam*uh1'' = 0, uh1(a)=1, uh1(b)=0
+            uh2 : homogeneous, uh2 - lam*uh2'' = 0, uh2(a)=0, uh2(b)=1
+
+        alp, bet obtained from Neumann conditions:
+            up'(a) + alp*uh1'(a) + bet*uh2'(a) = alpha
+            up'(b) + alp*uh1'(b) + bet*uh2'(b) = beta
+
+        Parameters
+        ----------
+        f     : ndarray   right-hand side
+        lam   : float     lambda parameter
+        alpha : float     u'(a)
+        beta  : float     u'(b)
+
+        Returns
+        -------
+        u : ndarray
+            Numerical solution
+        """
+        # build first derivative operator if not available
+        if self.Ax is None or self.Bx is None:
+            self.build_first_derivative()
+        if self.Axx is None or self.Bxx is None:
+            self.build_second_derivative()
+
+        # particular solution: up - lam*up'' = f, up(a)=0, up(b)=0
+        up  = self.solve_helmholtz(f,           lam, 0.0, 0.0)
+
+        # homogeneous solutions
+        fz  = np.zeros(self.n)
+        uh1 = self.solve_helmholtz(fz,          lam, 1.0, 0.0)
+        uh2 = self.solve_helmholtz(fz,          lam, 0.0, 1.0)
+
+        # derivatives at boundaries using compact operator
+        dup  = self.dx(up)
+        duh1 = self.dx(uh1)
+        duh2 = self.dx(uh2)
+
+        # system for alp, bet
+        # | uh1'(a)  uh2'(a) | | alp |   | alpha - up'(a) |
+        # | uh1'(b)  uh2'(b) | | bet | = | beta  - up'(b) |
+        A = np.array([
+            [duh1[0],  duh2[0]],
+            [duh1[-1], duh2[-1]]
+        ])
+        b = np.array([
+            alpha - dup[0],
+            beta  - dup[-1]
+        ])
+
+        alp, bet = np.linalg.solve(A, b)
+
+        return up + alp*uh1 + bet*uh2
+
+    def solve_helmholtz_mixed(self, f, lam, CC1, beta):
+        """
+        Solve u - lam*u'' = f with mixed boundary conditions.
+        u(a)  = CC1   (Dirichlet)
+        u'(b) = beta  (Neumann)
+
+        Solution as superposition:
+            u = up + alp*uh1 + bet*uh2
+
+        where:
+            up  : particular,  up  - lam*up''  = f, up(a)=0,  up(b)=0
+            uh1 : homogeneous, uh1 - lam*uh1'' = 0, uh1(a)=1, uh1(b)=0
+            uh2 : homogeneous, uh2 - lam*uh2'' = 0, uh2(a)=0, uh2(b)=1
+
+        alp, bet obtained from boundary conditions:
+            up(a)  + alp*uh1(a)  + bet*uh2(a)  = CC1   (Dirichlet)
+            up'(b) + alp*uh1'(b) + bet*uh2'(b) = beta  (Neumann)
+
+        Parameters
+        ----------
+        f    : ndarray   right-hand side
+        lam  : float     lambda parameter
+        CC1  : float     u(a)
+        beta : float     u'(b)
+
+        Returns
+        -------
+        u : ndarray
+        """
+        if self.Axx is None or self.Bxx is None:
+            self.build_second_derivative()
+        if self.Ax is None or self.Bx is None:
+            self.build_first_derivative()
+
+        nx = self.n
+        fz = np.zeros(nx)
+
+        # particular and homogeneous solutions
+        up  = self.solve_helmholtz(f,  lam, 0.0, 0.0)
+        uh1 = self.solve_helmholtz(fz, lam, 1.0, 0.0)
+        uh2 = self.solve_helmholtz(fz, lam, 0.0, 1.0)
+
+        # derivatives at b for Neumann condition
+        dup  = self.dx(up)
+        duh1 = self.dx(uh1)
+        duh2 = self.dx(uh2)
+
+        # system for alp, bet:
+        # | uh1(a)   uh2(a)  | | alp |   | CC1  - up(a)  |
+        # | uh1'(b)  uh2'(b) | | bet | = | beta - up'(b) |
+        A = np.array([
+            [uh1[0],   uh2[0]  ],
+            [duh1[-1], duh2[-1]]
+        ])
+        b = np.array([
+            CC1  - up[0],
+            beta - dup[-1]
+        ])
+
+        alp, bet = np.linalg.solve(A, b)
+
+        return up + alp*uh1 + bet*uh2
