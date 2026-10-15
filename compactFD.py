@@ -2,7 +2,7 @@
 
 import numpy as np
 from math import factorial
-from torch import cond
+#from torch import cond
 
 class CompactFD:
     
