@@ -90,7 +90,7 @@ def test_function(x, case="sin1", usol_expr=None):
     f_f    = sp.lambdify(xsym, -d2expr, 'numpy')
     return usol_f(x), f_f(x)
 
-def plot_solution(x, usol, u, title=""):
+def plot_solution(x, usol, u, title=[]):
     """
     Plot solution comparison, pointwise, absolute and relative errors.
 
@@ -106,8 +106,8 @@ def plot_solution(x, usol, u, title=""):
     rel_error = abs_error / np.maximum(np.abs(usol), 1e-14)
 
     fig, axs = plt.subplots(2, 2, figsize=(12, 8))
-    #if title:
-        #fig.suptitle(title, fontsize=13, fontweight='bold')
+    if title:
+        fig.suptitle(title, fontsize=13, fontweight='bold')
     labels = ['(a)', '(b)', '(c)', '(d)']
 
     axs[0,0].plot(x, usol, label="exact")
